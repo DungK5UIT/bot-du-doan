@@ -1,5 +1,5 @@
 """Chạy bot với Metaculus giả và AI giả, không tốn tiền, không cần mạng.  uv run python thu_nghiem.py"""
-import json, os, re, threading
+import json, os, re, sys, threading
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,7 +34,22 @@ CAU = [cau(1, "binary", "Will ABC close above 110?", 5),
        cau(5, "binary", "Already done", 1, lich_su=[{"forecast_values": [0.5, 0.5], "start_time": 1.0e9,
                                                       "end_time": None}]),
        cau(6, "binary", "CAUHONG", 1)]
-GIA_TRI = {"sonnet": .60, "sol": .70, "helium": .80}
+GIA_TRI = {"sonnet": .60, "sol": .70, "helium": .80, "opus": .90}
+# Lệnh claude giả: cùng tham số và cùng kiểu trả lời như Claude Code thật
+CLAUDE_GIA = """
+import json, os, sys
+sys.path.insert(0, {thu_muc!r})
+import thu_nghiem as t
+a = sys.argv
+assert not any(os.environ.get(k) for k in ("METACULUS_TOKEN", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"))
+m, cu = a[a.index("--model") + 1], a[a.index("--tools") + 1]
+loi = sys.stdin.buffer.read().decode()
+if os.environ["CLAUDE_CODE_OAUTH_TOKEN"] == "het":
+    print(json.dumps(dict(is_error=True, api_error_status=429, result="You've hit your session limit")))
+    sys.exit(1)
+sys.stdout.reconfigure(encoding="utf-8")
+print(json.dumps(dict(is_error=False, result=t.ai_gia(m + (":online" if cu else ""), loi))))
+"""
 
 
 def ai_gia(model, loi):
@@ -112,7 +127,7 @@ def main():
     g = f"http://127.0.0.1:{s.server_address[1]}"
     os.environ.update(METACULUS_API_BASE_URL=g + "/api", OPENROUTER_API_BASE=g + "/v1", METACULUS_TOKEN="gia",
                       OPENROUTER_API_KEY="gia", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
-    for k in ("ASKNEWS_API_KEY", "ASKNEWS_SECRET", "DOI_HINH"):
+    for k in ("ASKNEWS_API_KEY", "ASKNEWS_SECRET", "DOI_HINH", "CLAUDE_CODE_OAUTH_TOKEN", "NAO", "CLAUDE_MODEL"):
         os.environ.pop(k, None)
     import bot_dung, so_lieu
     from forecasting_tools import MetaculusClient
@@ -165,6 +180,27 @@ def main():
     CHE_DO["het_tien"], truoc = True, Path("so_tay.json").read_text()
     bot_dung.main(["--giai", "minibench", "--tien", "9"])
     assert not NOP and Path("so_tay.json").read_text() == truoc
+    # 5. Chạy bằng gói Claude, không có key OpenRouter
+    import tempfile
+    import nao_claude
+    CHE_DO["het_tien"] = False
+    gia_lap = Path(tempfile.mkdtemp()) / "claude_gia.py"
+    gia_lap.write_text(CLAUDE_GIA.format(thu_muc=str(Path(__file__).parent)), encoding="utf-8")
+    nao_claude.LENH[:] = [sys.executable, str(gia_lap)]
+    del os.environ["OPENROUTER_API_KEY"]
+    assert bot_dung.main(["--giai", "minibench"]) == 1       # không có não nào thì báo, không chạy
+    os.environ.update(CLAUDE_CODE_OAUTH_TOKEN="gia", CLAUDE_MODEL="sonnet,opus,sonnet")
+    NOP.clear(), GOI.clear(), Path("so_tay.json").unlink()
+    assert bot_dung.main(["--giai", "minibench"]) == 0
+    assert set(NOP) == {1, 2, 3, 4} and not GOI              # không gọi OpenRouter lần nào
+    assert abs(NOP[1]["probability_yes"] - (.6 + .9 + .6) / 3) < 1e-6
+    soat_cdf(NOP[3]["continuous_cdf"], 200, False, True)
+    assert json.loads(Path("so_tay.json").read_text()) == {"6": 1}
+    # Hết lượt: dừng ngay, không ghi oan cho câu hỏi, không nộp
+    NOP.clear()
+    os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "het"
+    bot_dung.main(["--giai", "minibench"])
+    assert not NOP and json.loads(Path("so_tay.json").read_text()) == {"6": 1}
     Path("so_tay.json").unlink()
     print("\nTẤT CẢ ĐỀU ĐẠT")
 

@@ -17,10 +17,13 @@ jobs:
           version: "0.13.1"
           python-version: "3.12"
       - run: uv sync --locked
+      - run: npm install -g @anthropic-ai/claude-code
       - run: uv run python bot_dung.py --giai thu_nghiem --so-cau 2 --tien 1
         env:
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
           ASKNEWS_API_KEY: ${{ secrets.ASKNEWS_API_KEY }}
           DOI_HINH: ${{ vars.DOI_HINH }}
           TIEN_MOI_LUOT: ${{ vars.TIEN_MOI_LUOT }}

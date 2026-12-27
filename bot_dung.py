@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from main import SpringTemplateBot2027, check_environment
+from main import SpringTemplateBot2027
 from forecasting_tools import (
     AskNewsSearcher, BinaryQuestion, ForecastReport, GeneralLlm, MetaculusClient, MetaculusQuestion,
     NumericDistribution, Percentile,
@@ -29,7 +29,9 @@ from forecasting_tools import (
 from forecasting_tools.ai_models.resource_managers.monetary_cost_manager import MonetaryCostManager
 
 import litellm
+import nao_claude
 import so_lieu
+from nao_claude import NaoClaude
 
 log = logging.getLogger("bot_dung")
 
@@ -47,6 +49,11 @@ DOI_HINH = ["openrouter/anthropic/claude-sonnet-5.6", "openrouter/openai/gpt-6.1
             "openrouter/google/gemini-helium"]
 TRO_LY = "openrouter/anthropic/claude-haiku-5.5"
 TIM_WEB = "openrouter/google/gemini-helium:online"
+
+def dung_goi_claude() -> bool:
+    """Có token của gói Claude thì dùng gói, không thì trả tiền qua OpenRouter."""
+    return bool(os.getenv("CLAUDE_CODE_OAUTH_TOKEN")) or os.getenv("NAO", "").lower() == "claude"
+
 
 GOC_NHIN = [
     "Work from the outside view first: name the reference class, state its base rate, then adjust for this case.",
@@ -72,9 +79,14 @@ class BotDung(SpringTemplateBot2027):
     _max_concurrent_questions = 1
 
     def __init__(self, *a, doi_hinh: list[str], **k):
-        self.doi_hinh = [GeneralLlm(model=m, timeout=300, allowed_tries=2) for m in doi_hinh]
-        self.tim_web = GeneralLlm(model=TIM_WEB, timeout=180, allowed_tries=2)
-        self.tro_ly = GeneralLlm(model=TRO_LY, timeout=90, allowed_tries=2)
+        if dung_goi_claude():
+            self.doi_hinh = [NaoClaude(m) for m in doi_hinh]
+            self.tim_web, self.tro_ly = NaoClaude(doi_hinh[0], tim_web=True), NaoClaude("haiku", cho=120)
+            self._structure_output_validation_samples = 1      # đỡ tốn hạn mức của gói
+        else:
+            self.doi_hinh = [GeneralLlm(model=m, timeout=300, allowed_tries=2) for m in doi_hinh]
+            self.tim_web = GeneralLlm(model=TIM_WEB, timeout=180, allowed_tries=2)
+            self.tro_ly = GeneralLlm(model=TRO_LY, timeout=90, allowed_tries=2)
         self._dem: Counter = Counter()
         super().__init__(*a, predictions_per_research_report=len(doi_hinh), research_reports_per_question=1,
                          use_research_summary_to_forecast=False, enable_summarize_research=False,
@@ -103,13 +115,15 @@ class BotDung(SpringTemplateBot2027):
         if os.getenv("ASKNEWS_API_KEY") or os.getenv("ASKNEWS_SECRET"):
             viec["News"] = AskNewsSearcher().call_preconfigured_version(
                 "asknews/news-summaries", question.question_text)
-        kq = await asyncio.gather(*(asyncio.wait_for(v, 240) for v in viec.values()), return_exceptions=True)
+        kq = await asyncio.gather(*(asyncio.wait_for(v, 900 if dung_goi_claude() else 240) for v in viec.values()), return_exceptions=True)
         phan = []
         for ten, r in zip(viec, kq):
             if isinstance(r, BaseException):
                 log.warning("%s hỏng: %r", ten, r)
             elif r:
                 phan.append(f"## {ten}\n{r}")
+        if NaoClaude.het_luot:
+            raise nao_claude.HetLuot("Hết hạn mức gói Claude hoặc token sai")
         if not phan:
             raise RuntimeError("Không tìm được thông tin gì, bỏ câu này để lần sau thử lại")
         return "\n\n".join(phan)
@@ -203,31 +217,36 @@ async def chay(bot: BotDung, giai: list, toi_da_cau: int, toi_da_tien: float, so
     print(f"Có {len(cau)} câu chưa làm, lượt này làm tối đa {toi_da_cau} câu, tối đa {toi_da_tien:.2f} đô")
     xong, tien = [], 0.0
     for q in cau[:toi_da_cau]:
-        du_kien = tien / len(xong) if xong else 0.3
+        du_kien = 0 if dung_goi_claude() else (tien / len(xong) if xong else 0.3)
         if tien + du_kien > toi_da_tien:
             print("Sắp chạm mức tiền của lượt này, dừng.")
             break
+        truoc = NaoClaude.thanh_cong
         with MonetaryCostManager() as dem:
             r = (await bot.forecast_questions([q], return_exceptions=True))[0]
-        gia = dem.current_usage + TIEN_TIM_WEB
+        gia = 0.0 if dung_goi_claude() else dem.current_usage + TIEN_TIM_WEB
         tien += gia
         xong.append(r)
         if isinstance(r, ForecastReport):
             print(f"OK    {gia:.3f}$  {q.page_url}  {type(r).make_readable_prediction(r.prediction)[:160]}")
-        elif dem.current_usage == 0:
+        elif NaoClaude.het_luot:
+            print(f"Gói Claude hết lượt hoặc token sai, dừng, lượt sau làm tiếp. {str(r)[:300]}")
+            break
+        elif dem.current_usage == 0 and NaoClaude.thanh_cong == truoc:
             # Chưa gọi được model nào: hết tiền, sai key hoặc mất mạng, không phải lỗi của câu hỏi
-            print(f"Không gọi được model nào, dừng. Kiểm tra key và số dư OpenRouter. {str(r)[:300]}")
+            print(f"Không gọi được model nào, dừng. Kiểm tra token Claude hoặc key OpenRouter. {str(r)[:300]}")
             break
         else:
             so_tay.hong(q.id_of_question)
             print(f"HỎNG  {gia:.3f}$  {q.page_url}  {str(r)[:200]}")
     ok = sum(isinstance(r, ForecastReport) for r in xong)
-    print(f"Xong {ok}/{len(xong)} câu, tốn khoảng {tien:.2f} đô")
+    print(f"Xong {ok}/{len(xong)} câu, " + (f"gọi Claude {NaoClaude.thanh_cong} lần, tính vào gói"
+                                           if dung_goi_claude() else f"tốn khoảng {tien:.2f} đô"))
     return xong
 
 
 def kiem_tra() -> int:
-    """Thử từng nguồn, không gọi AI nên không tốn tiền, không nộp gì."""
+    """Thử từng nguồn, không tốn tiền, không nộp gì."""
     from datetime import timedelta
     import requests
     han = datetime.now(timezone.utc).date() + timedelta(days=14)
@@ -239,6 +258,9 @@ def kiem_tra() -> int:
         d = k.json()["data"]
         return f"đã dùng {d.get('usage')} đô, hạn mức {d.get('limit')}, còn {d.get('limit_remaining')}"
 
+    def claude():
+        return "trả lời " + asyncio.run(NaoClaude("haiku", cho=120).invoke("Reply with the single word OK."))[:40]
+
     def giai(g):
         n = len(MetaculusClient().get_all_open_questions_from_tournament(g))
         return f"{n} câu đang mở"
@@ -247,7 +269,7 @@ def kiem_tra() -> int:
     for ten, bat_buoc, ham in [
         ("Metaculus, MiniBench", True, lambda: giai("minibench")),
         ("Metaculus, mùa Xuân 2027", True, lambda: giai(MUA_GIAI)),
-        ("OpenRouter", True, openrouter),
+        ("Gói Claude", True, claude) if dung_goi_claude() else ("OpenRouter", True, openrouter),
         ("Yahoo", False, lambda: so_lieu.lay_so_lieu("yahoo", "AAPL", han, None)[:110]),
         ("FRED", False, lambda: so_lieu.lay_so_lieu("fred", "DGS10", han, None)[:110]),
         ("Polymarket", False, lambda: so_lieu._polymarket("Fed")[0][:110]),
@@ -270,15 +292,21 @@ def main(argv=None) -> int:
     p.add_argument("--kiem-tra", action="store_true", help="thử key và các nguồn số liệu, không tốn tiền")
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
-    check_environment(strict=True)
-    if not os.getenv("OPENROUTER_API_KEY"):
-        print("Bot này cần OPENROUTER_API_KEY.")
+    if not os.getenv("METACULUS_TOKEN"):
+        print("Chưa có METACULUS_TOKEN.")
         return 1
+    if not dung_goi_claude() and not os.getenv("OPENROUTER_API_KEY"):
+        print("Bot cần CLAUDE_CODE_OAUTH_TOKEN (dùng gói Claude) hoặc OPENROUTER_API_KEY (trả theo lần gọi).")
+        return 1
+    NaoClaude.het_luot = False
     if a.kiem_tra:
         return kiem_tra()
     litellm.register_model({m: {"input_cost_per_token": v / 1e6, "output_cost_per_token": r / 1e6,
                                 "litellm_provider": "openrouter", "mode": "chat"} for m, (v, r) in GIA.items()})
-    doi = [m.strip() for m in (os.getenv("DOI_HINH") or "").split(",") if m.strip()] or DOI_HINH
+    if dung_goi_claude():       # 3 góc nhìn của cùng một model; đổi bằng biến CLAUDE_MODEL, ví dụ opus,sonnet,sonnet
+        doi = [m.strip() for m in (os.getenv("CLAUDE_MODEL") or "sonnet,sonnet,sonnet").split(",") if m.strip()]
+    else:
+        doi = [m.strip() for m in (os.getenv("DOI_HINH") or "").split(",") if m.strip()] or DOI_HINH
     bot = BotDung(doi_hinh=doi, publish_reports_to_metaculus=not a.khong_nop, folder_to_save_reports_to=None,
                   skip_previously_forecasted_questions=False, extra_metadata_in_explanation=True,
                   required_successful_predictions=0.5, metaculus_client=MetaculusClient())

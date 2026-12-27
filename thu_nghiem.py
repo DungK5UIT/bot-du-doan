@@ -1,0 +1,173 @@
+"""Chạy bot với Metaculus giả và AI giả, không tốn tiền, không cần mạng.  uv run python thu_nghiem.py"""
+import json, os, re, threading
+from datetime import date, datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import numpy as np
+
+nay = datetime.now(timezone.utc)
+iso = lambda n: (nay + timedelta(days=n)).isoformat().replace("+00:00", "Z")
+NOP, CMT, GOI, CHE_DO = {}, {}, [], {"het_tien": False}
+
+
+def cau(i, loai, ten, dong, **k):
+    return {"id": 1000 + i, "published_at": iso(-1), "nr_forecasters": 1, "forecasts_count": 1,
+            "projects": {"tournament": [{"slug": "minibench"}], "default_project": {"id": 1}},
+            "question": {"id": i, "title": ten, "type": loai, "status": "open", "description": "nền",
+                         "resolution_criteria": "theo nguồn chính thức", "fine_print": "", "open_time": iso(-1),
+                         "scheduled_close_time": iso(dong), "scheduled_resolve_time": iso(14), "unit": "USD",
+                         "group_variable": "", "my_forecasts": {"history": k.pop("lich_su", [])}, **k}}
+
+
+def thang(lo, hi, n=None):
+    s = {"range_min": lo, "range_max": hi, "nominal_min": lo, "nominal_max": hi, "zero_point": None,
+         "inbound_outcome_count": n, "continuous_range": None}
+    return s
+
+
+CAU = [cau(1, "binary", "Will ABC close above 110?", 5),
+       cau(2, "multiple_choice", "Who wins?", 3, options=["Đỏ", "Xanh", "Khác"]),
+       cau(3, "numeric", "ABC price?", 2, scaling=thang(50.0, 200.0), open_upper_bound=True, open_lower_bound=False),
+       cau(4, "discrete", "How many cuts?", 4, scaling=thang(-0.5, 9.5, 10), open_upper_bound=False,
+           open_lower_bound=False),
+       cau(5, "binary", "Already done", 1, lich_su=[{"forecast_values": [0.5, 0.5], "start_time": 1.0e9,
+                                                      "end_time": None}]),
+       cau(6, "binary", "CAUHONG", 1)]
+GIA_TRI = {"sonnet": .60, "sol": .70, "helium": .80}
+
+
+def ai_gia(model, loi):
+    GOI.append((model, loi))
+    hang = next((v for k, v in GIA_TRI.items() if k in model), .5)
+    if ":online" in model:
+        return "ABC hiện 105 USD (2026-12-26)."
+    if "Reply with one JSON object only" in loi:
+        return 'Đây: {"markets": ["ABC price"], "source": "yahoo", "id": "ABC", "threshold": 110}'
+    if "haiku" in model:                          # vai đọc kết quả
+        if "CAUHONG" in loi:
+            return "không đọc được"
+        so = [float(x) for x in re.findall(r"KQ=([\d.]+)", loi)]
+        if "prediction_in_decimal" in loi:
+            return json.dumps({"prediction_in_decimal": so[-1]})
+        if "predicted_options" in loi:
+            return json.dumps({"predicted_options": [{"option_name": o, "probability": p} for o, p in
+                                                     (("Đỏ", so[-1]), ("Xanh", .9 - so[-1]), ("Khác", .1))]})
+        t = float(re.findall(r"TAM=([\d.]+)", loi)[-1])
+        return json.dumps([{"percentile": p, "value": t + d * t / 20} for p, d in
+                           ((.1, -3), (.2, -2), (.4, -.5), (.6, .5), (.8, 2), (.9, 3))])
+    if "CAUHONG" in loi:
+        return "CAUHONG"
+    return f"Suy nghĩ... KQ={hang} TAM={(4 if 'How many cuts' in loi else 105) + hang * 1}"
+
+
+class H(BaseHTTPRequestHandler):
+    def tra(self, d, ma=200):
+        b = json.dumps(d).encode()
+        self.send_response(ma)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        assert self.headers["Authorization"] == "Token gia"
+        off = int(re.search(r"offset=(\d+)", self.path).group(1)) if "offset=" in self.path else 0
+        self.tra({"results": CAU if off == 0 else []})
+
+    def do_POST(self):
+        d = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if "chat/completions" in self.path:
+            if CHE_DO["het_tien"]:
+                return self.tra({"error": {"message": "Insufficient credits", "code": 402}}, 402)
+            nd = "\n".join(m["content"] if isinstance(m["content"], str) else json.dumps(m["content"], ensure_ascii=False)
+                           for m in d["messages"])
+            return self.tra({"id": "x", "object": "chat.completion", "created": 1, "model": d["model"], "choices": [
+                {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": ai_gia(d["model"], nd)}}],
+                "usage": {"prompt_tokens": 4000, "completion_tokens": 2000, "total_tokens": 6000}})
+        if "forecast" in self.path:
+            for x in d:
+                NOP[x["question"]] = x
+        else:
+            CMT[d["on_post"]] = d
+        self.tra({}, 201)
+
+    def log_message(self, *a):
+        pass
+
+
+def soat_cdf(c, n, mo_duoi, mo_tren):
+    """Luật của Metaculus cho câu hỏi số."""
+    c = np.array(c)
+    assert len(c) == n + 1, len(c)
+    b = np.diff(c)
+    assert (b >= 0.01 / n - 1e-9).all() and (b <= 0.2 * 200 / n + 1e-9).all(), (b.min(), b.max())
+    assert (c[0] >= 0.001 - 1e-9) if mo_duoi else abs(c[0]) < 1e-9
+    assert (c[-1] <= 0.999 + 1e-9) if mo_tren else abs(c[-1] - 1) < 1e-9
+
+
+def main():
+    s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    g = f"http://127.0.0.1:{s.server_address[1]}"
+    os.environ.update(METACULUS_API_BASE_URL=g + "/api", OPENROUTER_API_BASE=g + "/v1", METACULUS_TOKEN="gia",
+                      OPENROUTER_API_KEY="gia", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    for k in ("ASKNEWS_API_KEY", "ASKNEWS_SECRET", "DOI_HINH"):
+        os.environ.pop(k, None)
+    import bot_dung, so_lieu
+    from forecasting_tools import MetaculusClient
+    MetaculusClient._sleep_between_requests = lambda self: None
+
+    # 1. Phần tính số liệu: đường giá ngẫu nhiên có độ dao động biết trước, 80% số lần phải rơi trong P10-P90
+    rng, trong = np.random.default_rng(0), 0
+    # Lịch sử kết thúc vào thứ Sáu gần nhất
+    cuoi = nay.date() - timedelta(days=(nay.weekday() - 4) % 7)
+    ng = [d for d in (cuoi - timedelta(days=i) for i in range(1100, -1, -1)) if d.weekday() < 5]
+    for _ in range(400):
+        gia = 100 * np.exp(np.cumsum(rng.normal(0, .015, len(ng) + 10)))
+        k = so_lieu.thong_ke(ng, gia[:len(ng)], ng[-1] + timedelta(days=14))
+        assert k["buoc"] == 10
+        trong += k["moc"][10] <= gia[len(ng) + 9] <= k["moc"][90]
+    print("Tỉ lệ rơi trong khoảng 80%:", trong / 400)
+    assert .72 < trong / 400 < .88
+    assert so_lieu.thong_ke(ng, gia[:len(ng)], ng[-1]) is None
+
+    so_lieu.lay_yahoo = lambda ma: (ng, gia[:len(ng)])
+    so_lieu.cho_du_doan = lambda tu: "[Polymarket] ABC above 110 = 40%"
+    Path("so_tay.json").unlink(missing_ok=True)
+
+    # 2. Chạy trọn vòng
+    assert bot_dung.main(["--giai", "minibench", "--tien", "9"]) == 0
+    assert set(NOP) == {1, 2, 3, 4}, set(NOP)              # bỏ câu đã làm và câu hỏng
+    assert set(CMT) == {1001, 1002, 1003, 1004} and all(c["is_private"] for c in CMT.values())
+    assert abs(NOP[1]["probability_yes"] - .70) < 1e-6      # trung bình của 0.6, 0.7, 0.8
+    mc = NOP[2]["probability_yes_per_category"]
+    assert abs(sum(mc.values()) - 1) < 1e-6 and abs(mc["Đỏ"] - .7) < .01
+    soat_cdf(NOP[3]["continuous_cdf"], 200, False, True)
+    soat_cdf(NOP[4]["continuous_cdf"], 10, False, False)
+    chinh = [(m, l) for m, l in GOI if "Will ABC close" in l and "Rules for this forecast" in l and "haiku" not in m]
+    assert len({m for m, _ in chinh}) == 3 and len({re.search("- Work.*", l).group() for _, l in chinh}) == 3
+    assert all("Mechanical baseline" in l and "Polymarket" in l and "105 USD" in l for _, l in chinh)
+    assert json.loads(Path("so_tay.json").read_text()) == {"6": 1}
+
+    # 3. Câu hỏng chỉ thử 3 lần
+    for _ in range(4):
+        bot_dung.main(["--giai", "minibench", "--so-cau", "1", "--tien", "9"])
+    assert json.loads(Path("so_tay.json").read_text())["6"] == 3
+
+    # 4. Trần tiền, chế độ không nộp, và hết tiền
+    NOP.clear()
+    bot_dung.main(["--giai", "minibench", "--tien", "0.4"])
+    assert 1 <= len(NOP) <= 2, len(NOP)
+    NOP.clear()
+    bot_dung.main(["--giai", "minibench", "--khong-nop", "--tien", "9"])
+    assert not NOP
+    CHE_DO["het_tien"], truoc = True, Path("so_tay.json").read_text()
+    bot_dung.main(["--giai", "minibench", "--tien", "9"])
+    assert not NOP and Path("so_tay.json").read_text() == truoc
+    Path("so_tay.json").unlink()
+    print("\nTẤT CẢ ĐỀU ĐẠT")
+
+
+if __name__ == "__main__":
+    main()

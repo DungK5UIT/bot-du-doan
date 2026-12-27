@@ -1,0 +1,27 @@
+name: 2. Lam thu 2 cau o khu thu nghiem
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: thu
+  cancel-in-progress: false
+jobs:
+  chay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.13.1"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run python bot_dung.py --giai thu_nghiem --so-cau 2 --tien 1
+        env:
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          ASKNEWS_API_KEY: ${{ secrets.ASKNEWS_API_KEY }}
+          DOI_HINH: ${{ vars.DOI_HINH }}
+          TIEN_MOI_LUOT: ${{ vars.TIEN_MOI_LUOT }}
+          SO_CAU: ${{ vars.SO_CAU }}

@@ -5,11 +5,12 @@ on:
     - cron: "13,33,53 * * * *"
 permissions:
   contents: read
-concurrency:
-  group: thi-that
-  cancel-in-progress: false
+  actions: write      # de luot nay tu goi luot sau
 jobs:
   chay:
+    concurrency:
+      group: thi-that
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 90
     # Chi chay khi da tao bien BAT = 1 (Settings, Secrets and variables, Actions, Variables)
@@ -30,9 +31,9 @@ jobs:
       - run: uv run python bot_dung.py --giai ${{ vars.GIAI || 'minibench' }}
         env:
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ASKNEWS_API_KEY: ${{ secrets.ASKNEWS_API_KEY }}
           DOI_HINH: ${{ vars.DOI_HINH }}
           TIEN_MOI_LUOT: ${{ vars.TIEN_MOI_LUOT }}
@@ -42,3 +43,31 @@ jobs:
         with:
           path: so_tay.json
           key: so-tay-${{ github.run_id }}
+      # Chi giu mot hen gio: bo cac luot khac dang ngoi cho
+      - if: always()
+        run: |
+          for i in $(gh run list -w 3_thi_that.yaml -s waiting -L 20 --json databaseId -q '.[].databaseId'); do
+            [ "$i" = "${{ github.run_id }}" ] || gh run cancel "$i" || true
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+  # Lich cua GitHub hay tre nhieu tieng nen bot tu hen: moi truong hen-gio bat cho 150 phut
+  # (Settings, Environments), het gio thi goi luot sau. Luc cho khong ton may chay.
+  hen:
+    needs: chay
+    if: always() && vars.BAT == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: hen-gio
+    steps:
+      - run: |
+          cho=$(gh api "repos/$GH_REPO/environments/hen-gio" -q '[.protection_rules[]? | select(.type == "wait_timer") | .wait_timer] | max // 0')
+          if [ "${cho:-0}" -lt 30 ]; then
+            echo "Moi truong hen-gio chua dat gio cho, khong goi tiep de khoi chay lien tuc"
+            exit 1
+          fi
+          gh workflow run 3_thi_that.yaml --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

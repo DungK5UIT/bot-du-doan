@@ -202,7 +202,8 @@ class SoTay:
         self.f.write_text(json.dumps(self.d))
 
 
-async def chay(bot: BotDung, giai: list, toi_da_cau: int, toi_da_tien: float, so_tay: SoTay, lam_lai: bool):
+async def chay(bot: BotDung, giai: list, toi_da_cau: int, toi_da_tien: float, so_tay: SoTay, lam_lai: bool,
+               im_neu_trong: bool = False):
     cau, thay = [], set()
     for g in giai:
         try:
@@ -214,7 +215,10 @@ async def chay(bot: BotDung, giai: list, toi_da_cau: int, toi_da_tien: float, so
             log.error("Không lấy được câu hỏi của giải %s: %s", g, e)
     cau = [q for q in cau if so_tay.duoc_thu(q.id_of_question)]
     cau.sort(key=lambda q: q.close_time or datetime.max.replace(tzinfo=timezone.utc))   # sắp đóng làm trước
-    print(f"Có {len(cau)} câu chưa làm, lượt này làm tối đa {toi_da_cau} câu, tối đa {toi_da_tien:.2f} đô")
+    if im_neu_trong and not cau:
+        return []
+    print(f"\nCó {len(cau)} câu chưa làm, lượt này làm tối đa {toi_da_cau} câu"
+          + ("" if dung_goi_claude() else f", tối đa {toi_da_tien:.2f} đô"))
     xong, tien = [], 0.0
     for q in cau[:toi_da_cau]:
         du_kien = 0 if dung_goi_claude() else (tien / len(xong) if xong else 0.3)
@@ -228,7 +232,9 @@ async def chay(bot: BotDung, giai: list, toi_da_cau: int, toi_da_tien: float, so
         tien += gia
         xong.append(r)
         if isinstance(r, ForecastReport):
-            print(f"OK    {gia:.3f}$  {q.page_url}  {type(r).make_readable_prediction(r.prediction)[:160]}")
+            # Nhật ký chạy trên GitHub ai cũng xem được, nên không in dự đoán ra đó
+            doan = "" if os.getenv("GITHUB_ACTIONS") else type(r).make_readable_prediction(r.prediction)[:160]
+            print(f"OK    {gia:.3f}$  {q.page_url}  {doan}")
         elif NaoClaude.het_luot:
             print(f"Gói Claude hết lượt hoặc token sai, dừng, lượt sau làm tiếp. {str(r)[:300]}")
             break
@@ -303,14 +309,18 @@ def main(argv=None) -> int:
         return kiem_tra()
     litellm.register_model({m: {"input_cost_per_token": v / 1e6, "output_cost_per_token": r / 1e6,
                                 "litellm_provider": "openrouter", "mode": "chat"} for m, (v, r) in GIA.items()})
-    if dung_goi_claude():       # 3 góc nhìn của cùng một model; đổi bằng biến CLAUDE_MODEL, ví dụ opus,sonnet,sonnet
-        doi = [m.strip() for m in (os.getenv("CLAUDE_MODEL") or "sonnet,sonnet,sonnet").split(",") if m.strip()]
+    chung = dict(publish_reports_to_metaculus=not a.khong_nop, folder_to_save_reports_to=None,
+                 skip_previously_forecasted_questions=False, extra_metadata_in_explanation=True,
+                 metaculus_client=MetaculusClient())
+    if dung_goi_claude():       # cùng một bot với bản treo trên máy, mỗi câu 2 lần gọi Claude
+        from treo import BotTreo
+        bot = BotTreo(model=os.getenv("CLAUDE_MODEL") or "opus", required_successful_predictions=1.0, **chung)
     else:
         doi = [m.strip() for m in (os.getenv("DOI_HINH") or "").split(",") if m.strip()] or DOI_HINH
-    bot = BotDung(doi_hinh=doi, publish_reports_to_metaculus=not a.khong_nop, folder_to_save_reports_to=None,
-                  skip_previously_forecasted_questions=False, extra_metadata_in_explanation=True,
-                  required_successful_predictions=0.5, metaculus_client=MetaculusClient())
+        bot = BotDung(doi_hinh=doi, required_successful_predictions=0.5, **chung)
     kq = asyncio.run(chay(bot, GIAI[a.giai], a.so_cau, a.tien, SoTay(Path("so_tay.json")), a.giai == "thu_nghiem"))
+    if NaoClaude.het_luot and any("limit" in str(r).lower() for r in kq):
+        return 0        # hết lượt của gói thì lượt sau làm tiếp, khỏi báo lỗi qua mail mỗi 20 phút
     return 1 if kq and not any(isinstance(r, ForecastReport) for r in kq) else 0
 
 

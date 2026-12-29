@@ -55,6 +55,19 @@ print(json.dumps(dict(is_error=False, result=t.ai_gia(m + (":online" if cu else 
 def ai_gia(model, loi):
     GOI.append((model, loi))
     hang = next((v for k, v in GIA_TRI.items() if k in model), .5)
+    if "End with exactly one JSON object" in loi:   # chế độ treo: một lần gọi làm hết
+        assert ":online" in model and "Mechanical baseline" in loi
+        if "CAUHONG" in loi:
+            return "chịu"
+        if '"p": [' in loi:
+            return 'Lý do {x}\n{"p": [60, 30, 10]}'
+        if '"p": probability' in loi:
+            return 'Lý do\n{"p": 65}'
+        if "How many cuts" in loi:                 # câu đếm: nhiều mốc trùng nhau
+            return 'Lý do\n{"10": 0, "20": 0, "40": 0, "60": 0, "80": 1, "90": 2}'
+        t = 105
+        return "Lý do\n" + json.dumps({str(m): t + d * t / 20 for m, d in
+                                         ((10, -3), (20, -2), (40, -.5), (60, .5), (80, 2), (90, 3))})
     if ":online" in model:
         return "ABC hiện 105 USD (2026-12-26)."
     if "Reply with one JSON object only" in loi:
@@ -88,6 +101,11 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.headers["Authorization"] == "Token gia"
         off = int(re.search(r"offset=(\d+)", self.path).group(1)) if "offset=" in self.path else 0
+        m = re.search(r"/posts/(\d+)/", self.path)
+        if m:                                       # bảng điểm hỏi từng câu
+            q = next(c for c in CAU if c["id"] == int(m.group(1)))["question"]
+            return self.tra({"question": {**q, "resolution": "yes", "my_forecasts": {
+                "score_data": {"spot_peer_score": 12.5} if q["id"] == 1 else {}}}})
         self.tra({"results": CAU if off == 0 else []})
 
     def do_POST(self):
@@ -189,17 +207,42 @@ def main():
     nao_claude.LENH[:] = [sys.executable, str(gia_lap)]
     del os.environ["OPENROUTER_API_KEY"]
     assert bot_dung.main(["--giai", "minibench"]) == 1       # không có não nào thì báo, không chạy
-    os.environ.update(CLAUDE_CODE_OAUTH_TOKEN="gia", CLAUDE_MODEL="sonnet,opus,sonnet")
+    os.environ.update(CLAUDE_CODE_OAUTH_TOKEN="gia")
     NOP.clear(), GOI.clear(), Path("so_tay.json").unlink()
     assert bot_dung.main(["--giai", "minibench"]) == 0
     assert set(NOP) == {1, 2, 3, 4} and not GOI              # không gọi OpenRouter lần nào
-    assert abs(NOP[1]["probability_yes"] - (.6 + .9 + .6) / 3) < 1e-6
+    assert abs(NOP[1]["probability_yes"] - .65) < 1e-6      # cùng bot với bản treo
     soat_cdf(NOP[3]["continuous_cdf"], 200, False, True)
     assert json.loads(Path("so_tay.json").read_text()) == {"6": 1}
+    # Chế độ treo trên máy
+    import treo
+    treo.THU_MUC = Path(tempfile.mkdtemp())
+    goc_cham, treo.cham_diem = treo.cham_diem, lambda: goc_cham(0)
+    assert treo.gian([0, 0, 0, 0, 1, 2], .9) == sorted(set(treo.gian([0, 0, 0, 0, 1, 2], .9)))
+    os.environ["CLAUDE_CODE_OAUTH_TOKEN"], truoc = "gia", nao_claude.NaoClaude.thanh_cong
+    NOP.clear(), Path("so_tay.json").unlink()
+    assert treo.main([], nghi=0.05, so_vong=1) == 0
+    assert set(NOP) == {1, 2, 3, 4} and abs(NOP[1]["probability_yes"] - .65) < 1e-6
+    assert abs(NOP[2]["probability_yes_per_category"]["Đỏ"] - .6) < 1e-6
+    soat_cdf(NOP[3]["continuous_cdf"], 200, False, True)
+    soat_cdf(NOP[4]["continuous_cdf"], 10, False, False)
+    c4 = np.array(NOP[4]["continuous_cdf"])
+    assert c4[1] > .5, c4                                    # phần lớn khả năng nằm ở số 0
+    assert len((treo.THU_MUC / "du_doan.jsonl").read_text(encoding="utf-8").splitlines()) == 4
+    bang = next((treo.THU_MUC / "bang_diem").iterdir()).read_text(encoding="utf-8-sig")
+    assert "4 câu đã đoán, 1 câu có điểm" in bang and "12.5" in bang
+    print("\nSố lần gọi Claude cho 5 câu:", nao_claude.NaoClaude.thanh_cong - truoc)
+    assert nao_claude.NaoClaude.thanh_cong - truoc <= 11
+    # Không có câu mới thì không được gọi Claude lần nào
+    truoc, giu, CAU[:] = nao_claude.NaoClaude.thanh_cong, list(CAU), [c for c in CAU if c["id"] == 1005]
+    treo.main([], nghi=0.05, so_vong=5)
+    assert nao_claude.NaoClaude.thanh_cong == truoc
+    CAU[:] = giu
+    Path("so_tay.json").write_text('{"6": 1}')
     # Hết lượt: dừng ngay, không ghi oan cho câu hỏi, không nộp
     NOP.clear()
     os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "het"
-    bot_dung.main(["--giai", "minibench"])
+    assert bot_dung.main(["--giai", "minibench"]) == 0
     assert not NOP and json.loads(Path("so_tay.json").read_text()) == {"6": 1}
     Path("so_tay.json").unlink()
     print("\nTẤT CẢ ĐỀU ĐẠT")

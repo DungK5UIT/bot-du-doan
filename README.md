@@ -2,7 +2,16 @@
 
 Bot tự lấy câu hỏi (ví dụ "giá X cuối tuần có trên Y không"), tìm thông tin, hỏi 3 AI khác hãng rồi nộp trung bình. Chạy trên GitHub, không cần bật máy ở nhà.
 
-## Bạn cần làm (khoảng 20 phút)
+## Cách dễ nhất: treo trên máy
+
+1. Tạo tài khoản và bot trên metaculus.com (Settings, My Forecasting Bots, Create Bot), chép token. Điền phiếu tham gia: https://forms.gle/aQdYMq9Pisrf1v7d8
+2. Bấm đúp `TREO.bat`, dán token, chọn 1 để làm thử, ổn thì chọn 2 để treo.
+
+Bot dùng tài khoản Claude đang đăng nhập trong CLI. Lúc canh câu hỏi không gọi AI. Mỗi câu gọi Claude 2 lần và trừ vào hạn mức gói. Máy phải bật, tắt máy là bot nghỉ. Mỗi dự đoán ghi vào `du_doan.jsonl`, mỗi ngày bot tự ghi điểm vào `bang_diem/`. Mặc định dùng Claude Opus; muốn đỡ tốn hạn mức thì gõ `set CLAUDE_MODEL=sonnet` trước khi mở. Đã chạy trên GitHub thì khỏi treo máy nữa.
+
+## Cách khác: chạy trên GitHub, tắt máy vẫn chạy
+
+Đã có repo thì bấm đúp `LEN_MANG.bat`, nó làm hết các bước 4 tới 6. Hoặc làm tay:
 
 1. **Tài khoản Metaculus:** đăng ký ở metaculus.com, vào Settings, mục My Forecasting Bots, bấm Create Bot rồi chép token. Con bot tạo đầu tiên là con được nhận giải.
 2. **Điền phiếu tham gia** (3 câu bắt buộc): https://forms.gle/aQdYMq9Pisrf1v7d8
@@ -20,7 +29,7 @@ Không gửi key hay token qua chat.
 
 ## Tốn bao nhiêu
 
-- **Gói Claude:** 0 đồng thêm, nhưng mỗi câu gọi Claude khoảng 8 lần và ăn vào hạn mức của bạn. Hết hạn mức thì bot dừng, lượt sau làm tiếp. Thấy ăn nhiều quá thì đặt `CLAUDE_MODEL` = `sonnet` để chỉ hỏi một lần thay vì ba.
+- **Gói Claude:** 0 đồng thêm, nhưng mỗi câu gọi Claude 2 lần và ăn vào hạn mức của bạn. Hết hạn mức thì bot dừng, lượt sau làm tiếp. Thấy ăn nhiều quá thì đặt `CLAUDE_MODEL` = `sonnet`.
 - **OpenRouter:** ước tính 0,2 tới 0,3 đô mỗi câu với 3 AI, chưa đo thật. Rẻ hơn thì đặt `DOI_HINH` = `openrouter/google/gemini-helium`.
 
 ## Chỉnh được (Settings, Variables)
@@ -31,7 +40,7 @@ Không gửi key hay token qua chat.
 | `GIAI` | `minibench` | `mua` là giải lớn (300 tới 400 câu, tốn nhiều), `ca_hai` là cả hai |
 | `TIEN_MOI_LUOT` | 3 | tối đa bao nhiêu đô mỗi lượt chạy |
 | `SO_CAU` | 12 | tối đa bao nhiêu câu mỗi lượt |
-| `CLAUDE_MODEL` | `sonnet,sonnet,sonnet` | khi dùng gói Claude: mỗi tên là một lần đoán, ví dụ `opus,sonnet,sonnet` |
+| `CLAUDE_MODEL` | `opus` | model khi dùng gói Claude, `sonnet` thì đỡ tốn hạn mức |
 | `DOI_HINH` | 3 AI | danh sách model OpenRouter, cách nhau dấu phẩy |
 
 Có thể thêm secret `ASKNEWS_API_KEY` (tin tức, xin miễn phí cho người thi) để bot đọc thêm báo.

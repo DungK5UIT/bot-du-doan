@@ -7,14 +7,30 @@ permissions:
   contents: read
   actions: write      # de luot nay tu goi luot sau
 jobs:
+  # Lich cron chi de phong: con chuoi hen gio dang song (duoi 5 tieng) thi luot cron nghi luon
+  xem:
+    if: github.event_name == 'schedule' && vars.BAT == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      nghi: ${{ steps.dem.outputs.nghi }}
+    steps:
+      - id: dem
+        run: |
+          n=$(gh run list -w 3_thi_that.yaml -L 50 --json number,status,event,createdAt -q '[.[] | select(.status != "completed" and .number != ${{ github.run_number }} and (.number < ${{ github.run_number }} or .event != "schedule") and (now - (.createdAt | fromdate)) < 18000)] | length') || n=0
+          if [ "${n:-0}" -gt 0 ]; then echo "nghi=1" >> "$GITHUB_OUTPUT"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
   chay:
+    needs: xem
     concurrency:
       group: thi-that
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 90
     # Chi chay khi da tao bien BAT = 1 (Settings, Secrets and variables, Actions, Variables)
-    if: vars.BAT == '1'
+    if: ${{ !cancelled() && vars.BAT == '1' && needs.xem.outputs.nghi != '1' }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v10.3.0
@@ -47,7 +63,7 @@ jobs:
       - if: always()
         run: |
           for i in $(gh run list -w 3_thi_that.yaml -s waiting -L 20 --json databaseId -q '.[].databaseId'); do
-            [ "$i" = "${{ github.run_id }}" ] || gh run cancel "$i" || true
+            [ "$i" = "${{ github.run_id }}" ] || gh api -X POST "repos/$GH_REPO/actions/runs/$i/force-cancel" || gh run cancel "$i" || true
           done
         env:
           GH_TOKEN: ${{ github.token }}
@@ -56,7 +72,7 @@ jobs:
   # (Settings, Environments), het gio thi goi luot sau. Luc cho khong ton may chay.
   hen:
     needs: chay
-    if: always() && vars.BAT == '1'
+    if: ${{ !cancelled() && vars.BAT == '1' && needs.chay.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: hen-gio
@@ -66,6 +82,12 @@ jobs:
           if [ "${cho:-0}" -lt 30 ]; then
             echo "Moi truong hen-gio chua dat gio cho, khong goi tiep de khoi chay lien tuc"
             exit 1
+          fi
+          # Da co luot moi hon dang song thi de luot do hen tiep (luot cron chi tinh khi da vao hen gio)
+          moi=$(gh run list -w 3_thi_that.yaml -L 50 --json number,status,event -q '[.[] | select(.status != "completed" and .number > ${{ github.run_number }} and (.event != "schedule" or .status == "waiting"))] | length') || moi=0
+          if [ "${moi:-0}" -gt 0 ]; then
+            echo "Da co luot moi hon, khong goi them"
+            exit 0
           fi
           gh workflow run 3_thi_that.yaml --ref main
         env:

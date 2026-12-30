@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import sys
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,10 +35,12 @@ import so_lieu
 from nao_claude import NaoClaude
 
 log = logging.getLogger("bot_dung")
+BAT_DAU = time.monotonic()
 
 MUA_GIAI = 33232          # Spring 2027, https://www.metaculus.com/tournament/spring-futureeval-2027/
 GIAI = {"minibench": ["minibench"], "mua": [MUA_GIAI], "ca_hai": ["minibench", MUA_GIAI],
-        "thu_nghiem": ["bot-testing-area"]}
+        "thu_nghiem": ["bot-testing-area"],
+        "chi_minibench": ["minibench"]}      # tắt giải phụ Animal Futures
 
 # Đô la cho một triệu token (vào, ra). Dùng để tự tính tiền. Giá xem ngày 26/12/2026.
 # Haiku chưa xem được giá nên đặt cao cho chắc.
@@ -77,6 +80,7 @@ _nguoi_choi: contextvars.ContextVar[int | None] = contextvars.ContextVar("nguoi_
 
 class BotDung(SpringTemplateBot2027):
     _max_concurrent_questions = 1
+    luat = LUAT
 
     def __init__(self, *a, doi_hinh: list[str], **k):
         if dung_goi_claude():
@@ -105,7 +109,7 @@ class BotDung(SpringTemplateBot2027):
         i = self._dem[khoa] % len(self.doi_hinh)
         self._dem[khoa] += 1
         _nguoi_choi.set(i)        # mỗi lần chạy là một task riêng nên không lẫn nhau
-        kq = await super()._make_prediction(question, research + "\n" + LUAT.format(goc=GOC_NHIN[i % 3]))
+        kq = await super()._make_prediction(question, research + "\n" + self.luat.format(goc=GOC_NHIN[i % 3]))
         kq.reasoning = f"[{self.doi_hinh[i].model.split('/')[-1]}]\n{kq.reasoning}"
         return kq
 
@@ -199,6 +203,9 @@ class SoTay:
 
     def hong(self, ma):
         self.d[str(ma)] = self.d.get(str(ma), 0) + 1
+        self.ghi()
+
+    def ghi(self):
         self.f.write_text(json.dumps(self.d))
 
 
@@ -275,6 +282,7 @@ def kiem_tra() -> int:
     for ten, bat_buoc, ham in [
         ("Metaculus, MiniBench", True, lambda: giai("minibench")),
         ("Metaculus, mùa Xuân 2027", True, lambda: giai(MUA_GIAI)),
+        ("Metaculus, Animal Futures", False, lambda: giai(33016)),
         ("Gói Claude", True, claude) if dung_goi_claude() else ("OpenRouter", True, openrouter),
         ("Yahoo", False, lambda: so_lieu.lay_so_lieu("yahoo", "AAPL", han, None)[:110]),
         ("FRED", False, lambda: so_lieu.lay_so_lieu("fred", "DGS10", han, None)[:110]),
@@ -318,10 +326,28 @@ def main(argv=None) -> int:
     else:
         doi = [m.strip() for m in (os.getenv("DOI_HINH") or "").split(",") if m.strip()] or DOI_HINH
         bot = BotDung(doi_hinh=doi, required_successful_predictions=0.5, **chung)
-    kq = asyncio.run(chay(bot, GIAI[a.giai], a.so_cau, a.tien, SoTay(Path("so_tay.json")), a.giai == "thu_nghiem"))
+    so_tay, loi, kq = SoTay(Path("so_tay.json")), None, []
+    try:
+        kq = asyncio.run(chay(bot, GIAI[a.giai], a.so_cau, a.tien, so_tay, a.giai == "thu_nghiem"))
+    except Exception as e:
+        loi = e
+    ma = 1 if kq and not any(isinstance(r, ForecastReport) for r in kq) else 0
     if NaoClaude.het_luot and any("limit" in str(r).lower() for r in kq):
-        return 0        # hết lượt của gói thì lượt sau làm tiếp, khỏi báo lỗi qua mail mỗi 20 phút
-    return 1 if kq and not any(isinstance(r, ForecastReport) for r in kq) else 0
+        ma = 0          # hết lượt của gói thì lượt sau làm tiếp, khỏi báo lỗi qua mail mỗi 20 phút
+    # Giải phụ: chỉ khi giải chính đã hết câu chờ, gói còn lượt, và dùng gói Claude (không tốn tiền thật).
+    # Giải phụ ra sao cũng không đổi kết quả của lượt.
+    if (a.giai not in ("thu_nghiem", "chi_minibench") and dung_goi_claude() and not NaoClaude.het_luot
+            and len(kq) < a.so_cau):
+        try:
+            import animal
+            animal.chay_them(animal.BotDai(model=os.getenv("CLAUDE_MODEL") or "opus",
+                                           required_successful_predictions=1.0, **chung),
+                             so_tay, BAT_DAU, not a.khong_nop)
+        except Exception as e:
+            print(f"Animal Futures không chạy được: {type(e).__name__}")
+    if loi:
+        raise loi
+    return ma
 
 
 if __name__ == "__main__":

@@ -63,6 +63,8 @@ def gian(v: list[float], cach: float) -> list[float]:
 
 
 class BotTreo(BotDung):
+    tim = TIM
+
     def __init__(self, *a, model: str = "opus", **k):
         super().__init__(*a, doi_hinh=[model], **k)
         self.doi_hinh = [NaoClaude(m.strip(), tim_web=True, cho=900) for m in model.split(",")][:1]
@@ -80,7 +82,7 @@ class BotTreo(BotDung):
 
     async def _hoi(self, prompt: str, dang: str) -> tuple[str, dict]:
         tra = await self.doi_hinh[0].invoke(
-            f"{prompt}{TIM}\nIgnore any earlier instruction about the format of the final answer. "
+            f"{prompt}{self.tim}\nIgnore any earlier instruction about the format of the final answer. "
             f"End with exactly one JSON object on its own last line, nothing after it: {dang}")
         d = doc_json(tra[tra.rfind("{", 0, tra.rfind("{") + 1):])
         if not d:

@@ -19,9 +19,38 @@ echo.
 echo [1/4] Dua code moi len GitHub...
 git add -A
 git diff --cached --quiet
-if errorlevel 1 git -c user.name=DungK5UIT commit -q -m "Chay online cung bot voi ban treo may"
+if errorlevel 1 git -c user.name=DungK5UIT commit -q -m "Cap nhat bot"
+git -c user.name=DungK5UIT pull -q --rebase origin main
+if errorlevel 1 (
+  git rebase --abort >nul 2>nul
+  goto hong
+)
 git push origin HEAD:main
 if errorlevel 1 goto hong
+
+rem Da co du token tren GitHub thi khong hoi lai
+gh secret list -R %R% | findstr /b /c:"METACULUS_TOKEN" >nul
+if errorlevel 1 goto token
+gh secret list -R %R% | findstr /b /c:"CLAUDE_CODE_OAUTH_TOKEN" >nul
+if errorlevel 1 goto token
+echo.
+echo Hai token da co san tren GitHub.
+set "DOI="
+set /p "DOI=Bam Enter de giu nguyen (go 1 roi Enter neu muon dan token moi): "
+if "%DOI%"=="1" goto token
+set "BAT="
+for /f "tokens=1,2" %%i in ('gh variable list -R %R%') do if "%%i"=="BAT" set "BAT=%%j"
+if not "%BAT%"=="1" (
+  echo.
+  echo Code da len, nhung bot dang TAT. Muon bat: gh variable set BAT -b 1 -R %R%
+  pause
+  exit /b 0
+)
+call gh workflow run 3_thi_that.yaml -R %R%
+if errorlevel 1 goto hong
+goto xong
+
+:token
 
 echo.
 echo [2/4] Token cua bot Metaculus. Dan vao roi Enter, chu se khong hien ra.
@@ -53,6 +82,8 @@ if errorlevel 1 (
 call gh variable set BAT -b 1 -R %R%
 if errorlevel 1 goto hong
 call gh workflow run 3_thi_that.yaml -R %R%
+
+:xong
 echo.
 echo XONG. Bot da chay tren GitHub. Gio dong cua so TREO.bat duoc roi, tat may cung khong sao.
 echo Xem bot chay: https://github.com/%R%/actions
